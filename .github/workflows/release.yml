@@ -67,6 +67,11 @@ jobs:
 
           echo "version=$package_version" >> "$GITHUB_OUTPUT"
 
+      - name: Check for premature publication before building
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/release-state.sh
+
       - name: Install Linux system dependencies
         run: |
           sudo apt-get update
@@ -151,10 +156,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
+            dbus-daemon \
             libasound2-dev \
+            libx11-xcb1 \
             libxcb1-dev \
+            libxcursor1 \
+            libxi6 \
             libxkbcommon-dev \
-            pkg-config
+            libxkbcommon-x11-0 \
+            pkg-config \
+            xauth \
+            xvfb
 
       - name: Verify native Rust host
         shell: bash
@@ -173,6 +185,12 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment_target }}
         run: cargo build --locked --release
+
+      - name: Test Linux tray registration, Mute, and Quit
+        if: matrix.platform == 'Linux'
+        run: |
+          xvfb-run -a dbus-run-session -- \
+            cargo test --locked --release --test linux_tray -- --include-ignored
 
       - name: Verify native macOS executable
         if: matrix.platform == 'macOS'
@@ -358,27 +376,9 @@ jobs:
 
       - name: Inspect existing GitHub Release
         id: release-state
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          if ! gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" \
-            >/dev/null 2>&1; then
-            echo "state=missing" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          is_draft="$(
-            gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" \
-              --json isDraft --jq '.isDraft'
-          )"
-          if [[ "$is_draft" == "true" ]]; then
-            echo "state=draft" >> "$GITHUB_OUTPUT"
-          else
-            echo "state=published" >> "$GITHUB_OUTPUT"
-          fi
+        run: bash .github/scripts/release-state.sh >> "$GITHUB_OUTPUT"
 
       - name: Create or reuse draft GitHub Release
         if: steps.release-state.outputs.state != 'published'
@@ -413,31 +413,11 @@ jobs:
             --clobber \
             --repo "$GITHUB_REPOSITORY"
 
-      - name: Validate GitHub Release asset set
+      - name: Verify draft filenames, upload status, and SHA-256 digests
+        if: steps.release-state.outputs.state != 'published'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          expected_assets="$(
-            printf '%s\n' \
-              "$MACOS_ARTIFACT" \
-              "$WINDOWS_ARTIFACT" \
-              "$LINUX_X86_64_ARTIFACT" \
-              "$LINUX_AARCH64_ARTIFACT" |
-              sort
-          )"
-          actual_assets="$(
-            gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" \
-              --json assets --jq '.assets[].name' |
-              sort
-          )"
-          if [[ "$actual_assets" != "$expected_assets" ]]; then
-            echo "GitHub Release assets do not match the required set." >&2
-            diff <(printf '%s\n' "$expected_assets") \
-              <(printf '%s\n' "$actual_assets") || true
-            exit 1
-          fi
+        run: bash .github/scripts/release-state.sh draft dist/release
 
       - name: Create current main worktree
         run: |
@@ -450,10 +430,12 @@ jobs:
       - name: Verify website copy for an already-published release
         if: steps.release-state.outputs.state == 'published'
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          cargo xtask validate-release \
-            --source "$RUNNER_TEMP/watch-bells-main/website/public/downloads/$VERSION"
+          downloads="$RUNNER_TEMP/watch-bells-main/website/public/downloads/$VERSION"
+          cargo xtask validate-release --source "$downloads"
+          bash .github/scripts/release-state.sh published "$downloads"
           echo "Release $VERSION is already complete; no publication changes are needed."
 
       - name: Populate versioned and latest website downloads
@@ -677,3 +659,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --draft=false \
             --latest
+          bash .github/scripts/release-state.sh published dist/release

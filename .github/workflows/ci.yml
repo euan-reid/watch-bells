@@ -49,6 +49,7 @@ jobs:
 
           changed_files="$(git diff --name-only "$compare_from" "$GITHUB_SHA" -- \
             .cargo \
+            .github/scripts \
             .github/workflows/ci.yml \
             .github/workflows/release.yml \
             .pre-commit-config.yaml \
@@ -57,6 +58,7 @@ jobs:
             rust-toolchain.toml \
             assets \
             src \
+            tests \
             xtask)"
 
           if [[ -n "$changed_files" ]]; then
@@ -90,6 +92,9 @@ jobs:
 
       - name: Check formatting
         run: cargo fmt --all --check
+
+      - name: Test GitHub release checks
+        run: bash .github/scripts/test-release-state.sh
 
       - name: Run workspace tests
         run: cargo test --workspace --locked
@@ -165,10 +170,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
+            dbus-daemon \
             libasound2-dev \
+            libx11-xcb1 \
             libxcb1-dev \
+            libxcursor1 \
+            libxi6 \
             libxkbcommon-dev \
-            pkg-config
+            libxkbcommon-x11-0 \
+            pkg-config \
+            xauth \
+            xvfb
 
       - name: Verify native Rust host
         shell: bash
@@ -188,6 +200,12 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment_target }}
         run: cargo build --locked --release
+
+      - name: Test Linux tray registration, Mute, and Quit
+        if: matrix.platform == 'Linux'
+        run: |
+          xvfb-run -a dbus-run-session -- \
+            cargo test --locked --release --test linux_tray -- --include-ignored
 
       - name: Verify native macOS executable
         if: matrix.platform == 'macOS'
