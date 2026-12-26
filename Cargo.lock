@@ -2570,16 +2570,19 @@ dependencies = [
 
 [[package]]
 name = "watch-bells"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "chrono",
+ "futures-lite",
  "image",
  "log",
  "objc2-core-foundation",
  "rodio",
  "rust-embed",
+ "tempfile",
  "tray-icon",
  "winit",
+ "zbus",
 ]
 
 [[package]]

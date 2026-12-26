@@ -1,6 +1,6 @@
 [package]
 name = "watch-bells"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2024"
 homepage = "https://www.watchbells.com/"
 repository = "https://github.com/euan-reid/watch-bells"
@@ -30,13 +30,18 @@ winit = {
   features = ["rwh_06", "wayland", "wayland-dlopen", "x11"]
 }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-core-foundation = "0.3.2"
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+futures-lite = "2"
+tempfile = "3"
+zbus = { version = "5.19", default-features = false, features = ["async-io"] }
 
 # Linux build requirements (system packages, not Rust crates):
 #   apt: pkg-config libxcb1-dev libxkbcommon-dev libasound2-dev
 #   dnf: pkg-config libxcb-devel libxkbcommon-devel alsa-lib-devel
 # Windows: all platform APIs are covered by winit/tray-icon/rodio directly.
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = "0.3.2"
 
 [profile.release]
 opt-level = 3

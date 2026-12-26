@@ -29,13 +29,20 @@ The same current release files are also available from
 
 **Linux:**
 
-- Native downloads are available for x86-64 Intel/AMD and ARM64 systems
-- Published 0.7.0 downloads are dynamically linked and require the GTK 3, XCB, XKBCommon,
-  ALSA, and xdo runtime libraries
-- Builds from current source use a D-Bus StatusNotifierItem tray, without GTK 3
-  or xdo. A desktop session with a StatusNotifierItem host is required; GNOME
-  users need an AppIndicator/KStatusNotifierItem extension. The application
-  version appears directly in the tray menu in place of an About dialogue.
+- Native downloads are available for x86-64 Intel/AMD and ARM64 systems.
+
+- If 0.7.0 stops with a GTK error, upgrade to 0.7.2 or later. The Linux
+  downloads now use D-Bus for the tray and no longer need GTK 3 or xdo.
+
+- Run Watch Bells in your desktop session with the XCB, XKBCommon, and ALSA
+  runtime libraries installed. The tray needs StatusNotifierItem support.
+  KDE Plasma includes it. On GNOME, enable
+  [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/).
+
+- Make the file executable with `chmod +x watch-bells-linux-x86_64` and run
+  `./watch-bells-linux-x86_64`. On ARM64, substitute `watch-bells-linux-aarch64`.
+  The tray menu shows the application version.
+
 - To build from source on Debian/Ubuntu, install:
 
   ```bash
@@ -96,16 +103,16 @@ Watch Bells is written in Rust for performance and cross-platform compatibility.
 ```bash
 git clone https://github.com/euan-reid/watch-bells.git
 cd watch-bells
-cargo build --release
+cargo build --release --locked
 ./target/release/watch-bells
 ```
 
-The optimized release binary will be in `target/release/watch-bells`
+The optimised release binary will be in `target/release/watch-bells`
 (Unix/Linux) or `target/release/watch-bells.exe` (Windows).
 
 ### Running Tests
 
-The project includes comprehensive unit tests for all watch schedules and bell calculations:
+Run the workspace tests and Clippy from the repository root.
 
 ```bash
 cargo test --workspace --locked
@@ -116,7 +123,7 @@ GUI launches do not require stderr for diagnostics: INFO-level operational
 events, warnings, and errors are retained in the local logfile described above.
 Set `WATCH_BELLS_LOG` when debug-level interactive output is useful.
 
-All tests verify:
+The scheduler tests cover the following behaviour.
 
 - Each of the 7 watches (First, Middle, Morning, Forenoon,
   Afternoon, FirstDog, LastDog)
@@ -124,6 +131,28 @@ All tests verify:
 - The Nore mutiny rule (LastDog never rings 5 bells:
   8-1-2-3-4-1-2-3 pattern)
 - Tooltip formatting and next bell boundary calculations
+
+#### Linux tray smoke test
+
+CI runs the release executable on a virtual X display with a private D-Bus
+session. A test watcher checks tray registration, reads the version, selects
+Mute, and confirms the menu item is ticked. It then selects Quit and checks
+that the app handled both commands and exited cleanly. The ordinary test
+run skips this test.
+
+On Debian or Ubuntu, install the build dependencies above, then run these
+commands to reproduce the check locally.
+
+```bash
+sudo apt install dbus-daemon libx11-xcb1 libxcursor1 libxi6 \
+  libxkbcommon-x11-0 xauth xvfb
+xvfb-run -a dbus-run-session -- \
+  cargo test --locked --release --test linux_tray -- --include-ignored
+```
+
+For a desktop check, launch the downloaded binary in Plasma. Confirm the bell
+appears, the menu shows the current watch, Mute toggles, and Quit removes the
+icon. The automated test cannot check how a desktop renders the tray.
 
 ### Packaging
 
@@ -179,17 +208,57 @@ then compiled natively on the supported systems:
 - **Windows:** x86-64 with the MSVC toolchain
 - **macOS:** Apple silicon and Intel
 
-Tagged releases use the repository's established unprefixed semantic version
-format, such as `0.7.0`, and must identify a commit in `main`. Public Linux
-binaries are built on Ubuntu 22.04 for an older glibc/userspace baseline. Both
-Mac executables are combined into one verified universal `Watch Bells.app`;
-four final files are then published to the website download tree and to a
-GitHub Release. See `.github/workflows/ci.yml` and
-`.github/workflows/release.yml` for the complete configuration.
+The [CI workflow](.github/workflows/ci.yml) runs the tray smoke test on all
+four Linux builds. The [release workflow](.github/workflows/release.yml)
+repeats it on both Ubuntu 22.04 binaries before upload. These builds use an
+older glibc baseline. Both Mac executables go into one universal app.
+
+### Publishing a release
+
+**Push only the Git tag.** Let Actions create and publish the GitHub release.
+Publishing through the GitHub interface first can lock an empty release
+before the binaries are ready.
+
+1. Update the package version in `Cargo.toml` and `Cargo.lock`, update the
+   release history, and merge the PR once CI passes.
+
+2. Fetch `main` and check that its tip is the intended release commit. Tag
+   that commit with the package version, without a `v` prefix. For example,
+   to release 0.7.2, run the following commands.
+
+   ```bash
+   git fetch origin main
+   git log -1 --oneline origin/main
+   git tag -a 0.7.2 -m "Release 0.7.2" origin/main
+   git push origin refs/tags/0.7.2
+   ```
+
+3. Follow the [Release run](https://github.com/euan-reid/watch-bells/actions/workflows/release.yml).
+   Actions uploads all four files to a draft, checks their names, upload
+   status, and SHA-256 digests, commits the website downloads, and publishes
+   the release. Leave the draft unpublished while the workflow runs.
+
+4. After the website deploys, check [the live version](https://www.watchbells.com/downloads/latest/VERSION)
+   and compare the four downloads under both `/downloads/<tag>/` and
+   `/downloads/latest/` with the SHA-256 digests on GitHub.
+
+If a run fails while the release is a draft, correct the cause and rerun the
+workflow for the same tag. Rerun all jobs if the build artefacts have expired.
+If an [immutable release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+has already been published with missing files, prepare a new patch version.
+GitHub will neither accept further uploads nor let you reuse that tag.
+
+Run `bash .github/scripts/test-release-state.sh` to test these checks offline
+with Bash, jq, and `sha256sum`.
 
 ## Release History
 
-- 0.7.1
+- 0.7.2
+  - Fix the Linux startup crash in the 0.7.0 downloads by shipping the
+    D-Bus tray introduced in 0.7.1
+  - Test the Linux tray and check the release files before publication
+- 0.7.1 (source only)
+  - Switch the Linux tray from GTK 3 to D-Bus
   - Update dependencies to remove security advisories
 - 0.7.0
   - Add persistent logging
@@ -239,12 +308,11 @@ served by Cloudflare Workers Static Assets.
 - Versioned release binaries: `website/public/downloads/<tag>/`
 - Always-current binaries: `website/public/downloads/latest/`
 
-The tagged GitHub Actions release workflow copies the four final release files
-into those `website/public/downloads/` folders and commits them to `main` for
-long-term storage. Cloudflare Workers Builds deploys the static site separately;
-GitHub Actions contains no Cloudflare credentials or deployment step. The
-generated commit uses `GITHUB_TOKEN`, so it deliberately does not start another
-GitHub Actions workflow.
+The `release` environment supplies the `RELEASE_APP_CLIENT_ID` variable and
+`RELEASE_APP_PRIVATE_KEY` secret. The release GitHub App writes a verified
+commit to protected `main` containing only the versioned and latest downloads.
+The workflow uses `GITHUB_TOKEN` for the GitHub release. Cloudflare Workers
+Builds deploys the site separately.
 
 Deploy from the `website/` folder:
 
