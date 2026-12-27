@@ -16,7 +16,11 @@ chrono = "0.4.45"
 dirs = "6"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 log = { version = "0.4.34", features = ["std"] }
-rodio = { version = "0.22.2", features = ["playback"] }
+rodio = {
+  version = "0.22.2",
+  default-features = false,
+  features = ["dither", "playback", "wav"]
+}
 rust-embed = "8.13.0"
 self_update = {
   version = "1.4",
@@ -61,7 +65,7 @@ self_update = {
 }
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 strip = true
 lto = true
 codegen-units = 1
