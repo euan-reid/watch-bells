@@ -118,6 +118,8 @@ fn watch_and_bells_for_time(dt: DateTime<Local>) -> ClockState {
     ClockState { watch, bells }
 }
 
+const WAKE_LEAD: Duration = Duration::from_millis(10);
+const MAX_FINAL_WAIT: Duration = Duration::from_millis(100);
 const MAX_BELL_LATENESS: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,6 +311,28 @@ fn duration_until(now: DateTime<Utc>, boundary: DateTime<Utc>) -> Duration {
     (boundary - now).to_std().unwrap_or(Duration::ZERO)
 }
 
+fn wait_for_sync(
+    now: DateTime<Utc>,
+    target: DateTime<Utc>,
+    mut wait: impl FnMut(Duration) -> Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    // Wake slightly early to correct for drift during the long wait.
+    let mut timeout = duration_until(now, target);
+    if timeout > WAKE_LEAD {
+        timeout -= WAKE_LEAD;
+    }
+
+    loop {
+        let woke_at = wait(timeout)?;
+        // Keep the original target even if a short wait also wakes early.
+        // Larger clock changes go back through the usual boundary checks.
+        timeout = duration_until(woke_at, target);
+        if timeout.is_zero() || timeout > MAX_FINAL_WAIT {
+            return Some(woke_at);
+        }
+    }
+}
+
 fn audio_start_authorised(boundary: DateTime<Utc>, state: ClockState, now: DateTime<Utc>) -> bool {
     let status = boundary_status(boundary, now);
     if status != BoundaryStatus::Fresh {
@@ -460,6 +484,10 @@ impl App {
                 return;
             }
 
+            let wait = |timeout| match scheduler_rx.recv_timeout(timeout) {
+                Err(RecvTimeoutError::Timeout) => Some(Utc::now()),
+                Ok(SchedulerCommand::Quit) | Err(RecvTimeoutError::Disconnected) => None,
+            };
             let mut last_scheduled_boundary = None;
 
             loop {
@@ -467,71 +495,61 @@ impl App {
                 let local_now = now.with_timezone(&Local);
                 let Some(next_sync_local) = next_display_wake(local_now) else {
                     warn!("Unable to calculate the next display synchronisation wake; retrying");
-                    match scheduler_rx.recv_timeout(Duration::from_secs(60)) {
-                        Ok(SchedulerCommand::Quit) | Err(RecvTimeoutError::Disconnected) => break,
-                        Err(RecvTimeoutError::Timeout) => continue,
+                    if wait(Duration::from_secs(60)).is_none() {
+                        break;
                     }
+                    continue;
                 };
                 let Some(next_audible_boundary_local) = next_half_hour(local_now) else {
                     warn!("Unable to calculate the next local half-hour boundary; retrying");
-                    match scheduler_rx.recv_timeout(Duration::from_secs(60)) {
-                        Ok(SchedulerCommand::Quit) | Err(RecvTimeoutError::Disconnected) => break,
-                        Err(RecvTimeoutError::Timeout) => continue,
+                    if wait(Duration::from_secs(60)).is_none() {
+                        break;
                     }
+                    continue;
                 };
                 let next_sync = next_sync_local.with_timezone(&Utc);
                 let next_audible_boundary = next_audible_boundary_local.with_timezone(&Utc);
-                let timeout = duration_until(now, next_sync);
+                let Some(now) = wait_for_sync(Utc::now(), next_sync, wait) else {
+                    break;
+                };
 
-                match scheduler_rx.recv_timeout(timeout) {
-                    Ok(SchedulerCommand::Quit) => break,
-                    Err(RecvTimeoutError::Timeout) => {
-                        let now = Utc::now();
-                        if event_proxy
-                            .send_event(UserEvent::Scheduler(SchedulerEvent::Sync))
-                            .is_err()
-                        {
-                            break;
-                        }
+                if event_proxy
+                    .send_event(UserEvent::Scheduler(SchedulerEvent::Sync))
+                    .is_err()
+                {
+                    break;
+                }
 
-                        let status = boundary_status(next_audible_boundary, now);
-                        if status != BoundaryStatus::Fresh {
-                            // A display-only wake before the next unique boundary is
-                            // expected around a DST fallback. Other non-fresh states
-                            // represent a rejected or stale audible authorisation.
-                            if !(next_sync != next_audible_boundary
-                                && status == BoundaryStatus::BeforeBoundary)
-                            {
-                                warn_boundary_rejection(
-                                    "scheduler",
-                                    next_audible_boundary,
-                                    now,
-                                    status,
-                                );
-                            }
-                            continue;
-                        }
-
-                        if !claim_boundary(&mut last_scheduled_boundary, next_audible_boundary) {
-                            warn!(
-                                "Suppressing duplicate or non-monotonic scheduler boundary: boundary={next_audible_boundary}"
-                            );
-                            continue;
-                        }
-
-                        let boundary_state =
-                            watch_and_bells_for_time(next_audible_boundary.with_timezone(&Local));
-                        if event_proxy
-                            .send_event(UserEvent::Scheduler(SchedulerEvent::Boundary {
-                                boundary: next_audible_boundary,
-                                state: boundary_state,
-                            }))
-                            .is_err()
-                        {
-                            break;
-                        }
+                let status = boundary_status(next_audible_boundary, now);
+                if status != BoundaryStatus::Fresh {
+                    // A display-only wake before the next unique boundary is
+                    // expected around a DST fallback. Other non-fresh states
+                    // represent a rejected or stale audible authorisation.
+                    if !(next_sync != next_audible_boundary
+                        && status == BoundaryStatus::BeforeBoundary)
+                    {
+                        warn_boundary_rejection("scheduler", next_audible_boundary, now, status);
                     }
-                    Err(RecvTimeoutError::Disconnected) => break,
+                    continue;
+                }
+
+                if !claim_boundary(&mut last_scheduled_boundary, next_audible_boundary) {
+                    warn!(
+                        "Suppressing duplicate or non-monotonic scheduler boundary: boundary={next_audible_boundary}"
+                    );
+                    continue;
+                }
+
+                let boundary_state =
+                    watch_and_bells_for_time(next_audible_boundary.with_timezone(&Local));
+                if event_proxy
+                    .send_event(UserEvent::Scheduler(SchedulerEvent::Boundary {
+                        boundary: next_audible_boundary,
+                        state: boundary_state,
+                    }))
+                    .is_err()
+                {
+                    break;
                 }
             }
         });
@@ -1055,6 +1073,66 @@ mod tests {
             boundary_status(boundary, now),
             BoundaryStatus::BeforeBoundary
         );
+    }
+
+    #[test]
+    fn early_wakes_keep_the_same_half_hour_until_it_is_due() {
+        let boundary = local_test_boundary();
+        let half_hour = Duration::from_secs(30 * 60);
+        let first_gap = WAKE_LEAD + Duration::from_micros(10_607);
+        let last_gap = Duration::from_micros(195);
+        let just_after = boundary + Duration::from_micros(25);
+        let mut wakes = [boundary - first_gap, boundary - last_gap, just_after].into_iter();
+        let mut waits = Vec::new();
+
+        let now = wait_for_sync(boundary - half_hour, boundary, |timeout| {
+            waits.push(timeout);
+            wakes.next()
+        })
+        .unwrap();
+
+        assert_eq!(waits, [half_hour - WAKE_LEAD, first_gap, last_gap]);
+        assert_eq!(now, just_after);
+        assert_eq!(boundary_status(boundary, now), BoundaryStatus::Fresh);
+    }
+
+    #[test]
+    fn starting_inside_the_lead_time_waits_only_until_the_boundary() {
+        let boundary = local_test_boundary();
+        let remaining = Duration::from_millis(2);
+        let now = wait_for_sync(boundary - remaining, boundary, |timeout| {
+            assert_eq!(timeout, remaining);
+            Some(boundary)
+        });
+        assert_eq!(now, Some(boundary));
+    }
+
+    #[test]
+    fn final_wait_can_be_interrupted_by_quitting() {
+        let boundary = local_test_boundary();
+        let mut wakes = [Some(boundary - WAKE_LEAD), None].into_iter();
+        let now = wait_for_sync(boundary - ChronoDuration::minutes(1), boundary, |_| {
+            wakes.next().unwrap()
+        });
+        assert_eq!(now, None);
+        assert_eq!(wakes.len(), 0);
+    }
+
+    #[test]
+    fn clock_jumps_return_to_boundary_validation_without_another_wait() {
+        let boundary = local_test_boundary();
+        for (jump, expected) in [
+            (-1, BoundaryStatus::BeforeBoundary),
+            (6, BoundaryStatus::Stale),
+        ] {
+            let jumped = boundary + ChronoDuration::seconds(jump);
+            let mut wakes = [jumped].into_iter();
+            let now = wait_for_sync(boundary - ChronoDuration::minutes(1), boundary, |_| {
+                wakes.next()
+            })
+            .unwrap();
+            assert_eq!(boundary_status(boundary, now), expected);
+        }
     }
 
     #[test]
