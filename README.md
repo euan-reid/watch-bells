@@ -65,6 +65,22 @@ The same current release files are also available from
   open a console window
 - To run at startup, create a shortcut in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`
 
+### Updates
+
+Choose **Check for Updates…** in the bell menu, then reopen the menu to see
+the result. If a new version is available, choose **Install … and Restart**.
+
+Turn on **Check Automatically** to check at launch and once a day while
+Watch Bells is running. It's off by default. You always decide when to install.
+
+Watch Bells needs permission to write to its installation folder. If the
+folder is read-only, use the [downloads page](https://www.watchbells.com/downloads/)
+or your package manager. On macOS, move the app into Applications before
+opening it. You may still need **Open Anyway** for the initial download.
+
+If you're running 0.7.3 or earlier, you'll need one more manual download
+to get the update menu.
+
 ### Logging
 
 INFO-level operational events, warnings, and errors are automatically saved
@@ -110,6 +126,9 @@ cargo build --release --locked
 The optimised release binary will be in `target/release/watch-bells`
 (Unix/Linux) or `target/release/watch-bells.exe` (Windows).
 
+On macOS, `cargo xtask package-macos` combines the Apple silicon and Intel
+builds into a universal app. Run `cargo xtask help` for the options.
+
 ### Running Tests
 
 Run the workspace tests and Clippy from the repository root.
@@ -154,102 +173,11 @@ For a desktop check, launch the downloaded binary in Plasma. Confirm the bell
 appears, the menu shows the current watch, Mute toggles, and Quit removes the
 icon. The automated test cannot check how a desktop renders the tray.
 
-### Packaging
-
-Release packaging and the website download layout live in the dependency-free
-`xtask` workspace package, following the
-[cargo xtask convention](https://github.com/matklad/cargo-xtask). The
-`cargo xtask` alias builds it on first use. The macOS command runs on macOS
-because it uses Apple tooling to combine, ad-hoc sign, verify, and package the
-two native executables:
-
-```bash
-cargo xtask package-macos \
-  --arm64-binary <aarch64-apple-darwin-executable> \
-  --x86_64-binary <x86_64-apple-darwin-executable> \
-  --out dist/macos-universal \
-  --version <release-version>
-cargo xtask validate-release --source dist/release
-cargo xtask publish-downloads \
-  --source dist/release \
-  --website website/public/downloads \
-  --version <release-version>
-```
-
-`dist/release` must contain exactly the universal Mac ZIP, Windows x86-64
-executable, Linux x86-64 binary, and Linux ARM64 binary. Publication fails before
-changing the website tree if that set is incomplete or unexpected.
-
-The public release filenames are:
-
-- `watch-bells-macos-universal.zip`
-- `watch-bells-windows-x86_64.exe`
-- `watch-bells-linux-x86_64`
-- `watch-bells-linux-aarch64`
-
 ### Code Structure
 
-The application uses an event-driven architecture:
-
-- **Event loop (main thread):** Manages the system tray icon and menu
-- **Scheduler thread (background):** Maintains precise half-hour
-  boundary detection and triggers bell playback
-- **Audio playback:** Spawned on a background thread to keep the UI responsive
-- **Platform integration:** Selected at compile time through Rust target
-  configuration
-
-### CI/CD
-
-The project uses GitHub Actions for ordinary validation and tagged releases.
-Application changes are checked with workspace formatting, tests, and Clippy,
-then compiled natively on the supported systems:
-
-- **Linux:** x86-64 and ARM64 on Ubuntu 22.04 and 24.04
-- **Windows:** x86-64 with the MSVC toolchain
-- **macOS:** Apple silicon and Intel
-
-The [CI workflow](.github/workflows/ci.yml) runs the tray smoke test on all
-four Linux builds. The [release workflow](.github/workflows/release.yml)
-repeats it on both Ubuntu 22.04 binaries before upload. These builds use an
-older glibc baseline. Both Mac executables go into one universal app.
-
-### Publishing a release
-
-**Push only the Git tag.** Let Actions create and publish the GitHub release.
-Publishing through the GitHub interface first can lock an empty release
-before the binaries are ready.
-
-1. Update the package version in `Cargo.toml` and `Cargo.lock`, update the
-   release history, and merge the PR once CI passes.
-
-2. Fetch `main` and check that its tip is the intended release commit. Tag
-   that commit with the package version, without a `v` prefix. For example,
-   to release 0.7.3, run the following commands.
-
-   ```bash
-   git fetch origin main
-   git log -1 --oneline origin/main
-   git tag -a 0.7.3 -m "Release 0.7.3" origin/main
-   git push origin refs/tags/0.7.3
-   ```
-
-3. Follow the [Release run](https://github.com/euan-reid/watch-bells/actions/workflows/release.yml).
-   Actions uploads all four files to a draft, checks their names, upload
-   status, and SHA-256 digests, commits the website downloads, and publishes
-   the release. Leave the draft unpublished while the workflow runs.
-
-4. After the website deploys, check [the live version](https://www.watchbells.com/downloads/latest/VERSION)
-   and compare the four downloads under both `/downloads/<tag>/` and
-   `/downloads/latest/` with the SHA-256 digests on GitHub.
-
-If a run fails while the release is a draft, correct the cause and rerun the
-workflow for the same tag. Rerun all jobs if the build artefacts have expired.
-If an [immutable release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
-has already been published with missing files, prepare a new patch version.
-GitHub will neither accept further uploads nor let you reuse that tag.
-
-Run `bash .github/scripts/test-release-state.sh` to test these checks offline
-with Bash, jq, and `sha256sum`.
+The main thread handles the tray icon and its menu. The scheduler keeps
+track of the next half hour. Bell playback and updates run in the background
+so the menu stays responsive.
 
 ## Release History
 
@@ -301,31 +229,9 @@ thank you to them
 
 ## Website
 
-The marketing site lives in `website/` and is plain static HTML/CSS
-served by Cloudflare Workers Static Assets.
-
-- Domain: <https://www.watchbells.com>
-- Worker config: `website/wrangler.jsonc`
-- Static files: `website/public/`
-- Downloads landing page: <https://www.watchbells.com/downloads/>
-- Versioned release binaries: `website/public/downloads/<tag>/`
-- Always-current binaries: `website/public/downloads/latest/`
-
-The `release` environment supplies the `RELEASE_APP_CLIENT_ID` variable and
-`RELEASE_APP_PRIVATE_KEY` secret. The release GitHub App writes a verified
-commit to protected `main` containing only the versioned and latest downloads.
-The workflow uses `GITHUB_TOKEN` for the GitHub release. Cloudflare Workers
-Builds deploys the site separately.
-
-Deploy from the `website/` folder:
-
-```bash
-cd website
-wrangler deploy
-```
-
-Project page link:
-<https://www.euanreid.com/projects/watch-bells/>
+The [Watch Bells website](https://www.watchbells.com/) lives in
+[`website/public/`](website/public/). See also
+[Euan's project page](https://www.euanreid.com/projects/watch-bells/).
 
 ## Maintainers
 

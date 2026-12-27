@@ -59,6 +59,7 @@ jobs:
             assets \
             src \
             tests \
+            update-manifest \
             xtask)"
 
           if [[ -n "$changed_files" ]]; then
@@ -200,6 +201,11 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment_target }}
         run: cargo build --locked --release
+
+      - name: Test native updater
+        env:
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment_target }}
+        run: cargo test --locked --release --bin watch-bells 'updates::'
 
       - name: Test Linux tray registration, Mute, and Quit
         if: matrix.platform == 'Linux'
