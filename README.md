@@ -78,8 +78,8 @@ folder is read-only, use the [downloads page](https://www.watchbells.com/downloa
 or your package manager. On macOS, move the app into Applications before
 opening it. You may still need **Open Anyway** for the initial download.
 
-If you're running 0.7.3 or earlier, you'll need one more manual download
-to get the update menu.
+If you're running a version older than 0.8.0, you'll need one more manual
+download to get the update menu.
 
 ### Logging
 
@@ -181,6 +181,9 @@ so the menu stays responsive.
 
 ## Release History
 
+- 0.8.0
+  - Install updates from the bell menu on macOS, Windows, and Linux
+  - Add optional update checks at launch and once a day
 - 0.7.3
   - Prevent missed bells and unnecessary warnings when the scheduler
     wakes a few milliseconds early

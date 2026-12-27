@@ -1,6 +1,6 @@
 [package]
 name = "watch-bells"
-version = "0.7.3"
+version = "0.8.0"
 edition = "2024"
 homepage = "https://www.watchbells.com/"
 repository = "https://github.com/euan-reid/watch-bells"
