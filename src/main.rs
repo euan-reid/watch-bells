@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod logging;
+mod updates;
 
 use std::{
     io::{BufReader, Cursor},
@@ -26,7 +27,7 @@ use tray_icon::{
 use winit::{
     application::ApplicationHandler,
     event::StartCause,
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
 };
 
 #[derive(RustEmbed)]
@@ -356,6 +357,7 @@ enum UserEvent {
     Tray(tray_icon::TrayIconEvent),
     Menu(tray_icon::menu::MenuEvent),
     Scheduler(SchedulerEvent),
+    Update(updates::menu::State),
 }
 
 #[derive(Debug)]
@@ -377,6 +379,7 @@ struct App {
     tray_menu: Menu,
     status_i: MenuItem,
     mute_i: CheckMenuItem,
+    updates: updates::menu::UpdateMenu,
     quit_i: MenuItem,
     tray_icon: Option<TrayIcon>,
     muted: bool,
@@ -397,6 +400,7 @@ impl App {
         let current_state = watch_and_bells_for_time(Local::now());
         let status_i = MenuItem::new(current_state.tooltip(), false, None);
         let mute_i = CheckMenuItem::new("Mute", true, false, None);
+        let updates = updates::menu::UpdateMenu::new();
         let quit_i = MenuItem::new("Quit", true, None);
         #[cfg(not(target_os = "linux"))]
         let about_i = PredefinedMenuItem::about(
@@ -417,6 +421,8 @@ impl App {
         );
         let tray_menu = Menu::with_items(&[
             &about_i,
+            &updates.action,
+            &updates.automatic,
             &PredefinedMenuItem::separator(),
             &status_i,
             &PredefinedMenuItem::separator(),
@@ -439,6 +445,7 @@ impl App {
             tray_menu,
             status_i,
             mute_i,
+            updates,
             quit_i,
             tray_icon: None,
             muted,
@@ -672,7 +679,14 @@ impl ApplicationHandler<UserEvent> for App {
                     info!("Muted: {}", self.muted);
                 }
 
-                if event.id == self.quit_i.id() {
+                if event.id == self.updates.action.id() {
+                    self.updates.select(&self.event_proxy);
+                    self.quit_i.set_enabled(!self.updates.installing());
+                } else if event.id == self.updates.automatic.id() {
+                    self.updates.toggle();
+                }
+
+                if event.id == self.quit_i.id() && !self.updates.installing() {
                     info!("Quit selected");
                     self.stop_scheduler();
                     self.tray_icon = None;
@@ -680,11 +694,15 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Scheduler(event) => self.handle_scheduler_event(event),
+            UserEvent::Update(state) => {
+                self.updates.set(state);
+                self.quit_i.set_enabled(true);
+            }
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        event_loop.set_control_flow(ControlFlow::Wait);
+        event_loop.set_control_flow(self.updates.schedule(&self.event_proxy));
     }
 }
 

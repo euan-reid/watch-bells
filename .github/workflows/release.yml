@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+      update_public_key: ${{ steps.version.outputs.update_public_key }}
     steps:
       - name: Check out release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,8 +49,14 @@ jobs:
         shell: bash
         env:
           TAG_NAME: ${{ github.ref_name }}
+          PUBLIC_KEY: ${{ vars.WATCH_BELLS_UPDATE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
+          if [[ ! "$PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+            echo "::error::Set WATCH_BELLS_UPDATE_PUBLIC_KEY in repository variables before releasing."
+            exit 1
+          fi
+          echo "update_public_key=$PUBLIC_KEY" >> "$GITHUB_OUTPUT"
 
           if [[ ! "$TAG_NAME" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "Release tags must use the established stable-semver form, for example 0.7.0." >&2
@@ -93,6 +100,9 @@ jobs:
   build:
     name: Build ${{ matrix.platform }} (${{ matrix.architecture }}, ${{ matrix.environment }})
     needs: validate
+    env:
+      # The Linux tray smoke test also builds the executable that we ship.
+      WATCH_BELLS_UPDATE_PUBLIC_KEY: ${{ needs.validate.outputs.update_public_key }}
     strategy:
       fail-fast: false
       matrix:
@@ -438,12 +448,15 @@ jobs:
           bash .github/scripts/release-state.sh published "$downloads"
           echo "Release $VERSION is already complete; no publication changes are needed."
 
-      - name: Populate versioned and latest website downloads
+      - name: Stage downloads and sign the update manifest
         if: steps.release-state.outputs.state != 'published'
         env:
           VERSION: ${{ needs.validate.outputs.version }}
+          WATCH_BELLS_UPDATE_PUBLIC_KEY: ${{ needs.validate.outputs.update_public_key }}
+          WATCH_BELLS_UPDATE_PRIVATE_KEY: ${{ secrets.WATCH_BELLS_UPDATE_PRIVATE_KEY }}
         run: |
-          cargo xtask publish-downloads \
+          # validate-release already compiled xtask. No build scripts need the key.
+          target/debug/xtask publish-downloads \
             --source dist/release \
             --website "$RUNNER_TEMP/watch-bells-main/website/public/downloads" \
             --version "$VERSION"

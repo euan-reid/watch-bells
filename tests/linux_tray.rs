@@ -55,6 +55,7 @@ fn linux_tray() -> Result<(), Box<dyn Error>> {
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("WAYLAND_SOCKET")
             .env("XDG_STATE_HOME", state.path())
+            .env("XDG_CONFIG_HOME", state.path())
             .env("WATCH_BELLS_LOG", "1")
             .spawn()?);
 
@@ -94,6 +95,9 @@ fn linux_tray() -> Result<(), Box<dyn Error>> {
                 .unwrap_or_else(|| panic!("missing tray item {label}"))
         };
         item(concat!("Watch Bells ", env!("CARGO_PKG_VERSION")));
+        item("Check for Updates…");
+        let (_, auto) = item("Check Automatically");
+        assert_eq!(i32::try_from(&auto["toggle-state"])?, 0);
         let (mute, props) = item("Mute");
         assert_eq!(i32::try_from(&props["toggle-state"])?, 0);
         let click = |id: i32| (id, "clicked", Value::from(0i32), 0u32);

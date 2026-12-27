@@ -1,6 +1,6 @@
 [package]
 name = "watch-bells"
-version = "0.7.3"
+version = "0.8.0"
 edition = "2024"
 homepage = "https://www.watchbells.com/"
 repository = "https://github.com/euan-reid/watch-bells"
@@ -8,21 +8,34 @@ license = "MIT"
 
 [workspace]
 resolver = "3"
-members = ["xtask"]
+members = ["update-manifest", "xtask"]
 default-members = ["."]
 
 [dependencies]
 chrono = "0.4.45"
+dirs = "6"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 log = { version = "0.4.34", features = ["std"] }
-rodio = { version = "0.22.2", features = ["playback"] }
+rodio = {
+  version = "0.22.2",
+  default-features = false,
+  features = ["dither", "playback", "wav"]
+}
 rust-embed = "8.13.0"
+self_update = {
+  version = "1.4",
+  default-features = false,
+  features = ["checksums", "rustls", "ureq"]
+}
+semver = "1"
 # Use the D-Bus tray backend to avoid the obsolete GTK 3/GLib bindings.
 tray-icon = {
   version = "0.26.1",
   default-features = false,
   features = ["ksni"]
 }
+update-manifest = { path = "update-manifest" }
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 # This application has no windows, so client-side window decorations are unused.
 winit = {
   version = "0.30",
@@ -30,9 +43,12 @@ winit = {
   features = ["rwh_06", "wayland", "wayland-dlopen", "x11"]
 }
 
+[dev-dependencies]
+tempfile = "3"
+update-manifest = { path = "update-manifest", features = ["signing"] }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 futures-lite = "2"
-tempfile = "3"
 zbus = { version = "5.19", default-features = false, features = ["async-io"] }
 
 # Linux build requirements (system packages, not Rust crates):
@@ -42,9 +58,14 @@ zbus = { version = "5.19", default-features = false, features = ["async-io"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = "0.3.2"
+self_update = {
+  version = "1.4",
+  default-features = false,
+  features = ["compression-zip-deflate"]
+}
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 strip = true
 lto = true
 codegen-units = 1

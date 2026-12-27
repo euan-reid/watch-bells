@@ -5,13 +5,14 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
 };
+use update_manifest::signing;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const APP_NAME: &str = "Watch Bells";
 const APP_ICON_NAME: &str = "WatchBells";
 const MACOS_BINARY_NAME: &str = "watch-bells";
-const MACOS_UNIVERSAL_ZIP_NAME: &str = "watch-bells-macos-universal.zip";
+const MACOS_UNIVERSAL_ZIP_NAME: &str = update_manifest::MACOS;
 const MACOS_ARM64_MINIMUM_VERSION: &str = "11.0.0";
 const MACOS_X86_64_MINIMUM_VERSION: &str = "10.13.0";
 
@@ -30,17 +31,17 @@ const RELEASE_ARTIFACTS: [ReleaseArtifact; 4] = [
     },
     ReleaseArtifact {
         label: "Windows x86-64 executable",
-        file_name: "watch-bells-windows-x86_64.exe",
+        file_name: update_manifest::WINDOWS,
         executable: true,
     },
     ReleaseArtifact {
         label: "Linux x86-64 binary",
-        file_name: "watch-bells-linux-x86_64",
+        file_name: update_manifest::LINUX_X64,
         executable: true,
     },
     ReleaseArtifact {
         label: "Linux ARM64 binary",
-        file_name: "watch-bells-linux-aarch64",
+        file_name: update_manifest::LINUX_ARM64,
         executable: true,
     },
 ];
@@ -55,6 +56,11 @@ fn main() {
 fn run() -> Result<()> {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
+        Some("generate-update-key") => {
+            let path = take_value(&mut args, "--out")?;
+            ensure_no_arguments(args)?;
+            generate_update_key(Path::new(&path))
+        }
         Some("package-macos") => {
             let arm64_binary = take_value(&mut args, "--arm64-binary")?;
             let x86_64_binary = take_value(&mut args, "--x86_64-binary")?;
@@ -82,7 +88,15 @@ fn run() -> Result<()> {
             let website_dir = take_value(&mut args, "--website")?;
             let version = take_value(&mut args, "--version")?;
             ensure_no_arguments(args)?;
-            publish_downloads(Path::new(&source_dir), Path::new(&website_dir), &version)
+            publish_downloads(
+                Path::new(&source_dir),
+                Path::new(&website_dir),
+                &version,
+                &env::var("WATCH_BELLS_UPDATE_PRIVATE_KEY")
+                    .map_err(|_| "missing WATCH_BELLS_UPDATE_PRIVATE_KEY")?,
+                &env::var("WATCH_BELLS_UPDATE_PUBLIC_KEY")
+                    .map_err(|_| "missing WATCH_BELLS_UPDATE_PUBLIC_KEY")?,
+            )
         }
         Some("help") | None => {
             print_help();
@@ -269,7 +283,30 @@ fn format_architectures(architectures: &BTreeSet<String>) -> String {
         .join(", ")
 }
 
-fn publish_downloads(source_dir: &Path, website_dir: &Path, version: &str) -> Result<()> {
+fn generate_update_key(path: &Path) -> Result<()> {
+    let (secret, public) = signing::generate_keypair()?;
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    writeln!(file, "{secret}")?;
+    file.sync_all()?;
+    // Only the public half goes to stdout, so it can be piped into gh.
+    println!("{public}");
+    Ok(())
+}
+
+fn publish_downloads(
+    source_dir: &Path,
+    website_dir: &Path,
+    version: &str,
+    private_key: &str,
+    public_key: &str,
+) -> Result<()> {
     let release_version = parse_release_version(version)?;
     validate_release_artifacts(source_dir)?;
 
@@ -298,6 +335,8 @@ fn publish_downloads(source_dir: &Path, website_dir: &Path, version: &str) -> Re
     let stage_result = (|| -> Result<()> {
         copy_release_artifacts(source_dir, &staged_version_dir)?;
         copy_release_artifacts(source_dir, &staged_latest_dir)?;
+        let manifest = signing::sign(&staged_version_dir, version, private_key, public_key)?;
+        write_text(&staged_latest_dir.join("manifest.json"), &manifest)?;
         write_text(&staged_latest_dir.join("VERSION"), version)
     })();
     if let Err(err) = stage_result {
@@ -597,6 +636,7 @@ fn run_command_output(command: &mut Command, label: &str) -> Result<Output> {
 
 fn print_help() {
     eprintln!("Usage:");
+    eprintln!("  cargo xtask generate-update-key --out <new-private-key-file>");
     eprintln!("  cargo xtask package-macos");
     eprintln!("    --arm64-binary <path> --x86_64-binary <path>");
     eprintln!("    --out <dir> --version <v> [--icon <path>]");
@@ -682,7 +722,7 @@ mod tests {
         fs::write(website_dir.join("latest/VERSION"), "0.6.0\n")
             .expect("write existing version marker");
 
-        let error = publish_downloads(&source_dir, &website_dir, "0.7.0")
+        let error = publish_downloads(&source_dir, &website_dir, "0.7.0", "", "")
             .expect_err("incomplete release must fail")
             .to_string();
 
@@ -705,11 +745,22 @@ mod tests {
         fs::create_dir_all(website_dir.join("0.5.0")).expect("create historical release");
         fs::write(website_dir.join("0.5.0/keep"), "historical").expect("write historical release");
 
-        publish_downloads(&source_dir, &website_dir, "0.7.0").expect("publish complete release");
+        let (private, public) = signing::generate_keypair().unwrap();
+        publish_downloads(&source_dir, &website_dir, "0.7.0", &private, &public)
+            .expect("publish complete release");
+        let signed = fs::read(website_dir.join("latest/manifest.json")).unwrap();
+        let manifest = update_manifest::verify(&signed, &public).unwrap();
+        assert_eq!(manifest.version.to_string(), "0.7.0");
+        assert_eq!(manifest.artifacts.len(), RELEASE_ARTIFACTS.len());
+        assert!(!String::from_utf8_lossy(&signed).contains(&private));
 
         for artifact in RELEASE_ARTIFACTS {
             let expected = fs::read(source_dir.join(artifact.file_name))
                 .expect("read source release artifact");
+            assert_eq!(
+                manifest.artifacts[artifact.file_name].size,
+                expected.len() as u64
+            );
             assert_eq!(
                 fs::read(website_dir.join("0.7.0").join(artifact.file_name))
                     .expect("read versioned release artifact"),
@@ -742,7 +793,7 @@ mod tests {
         fs::write(website_dir.join("latest/VERSION"), "0.8.0\n")
             .expect("write newer version marker");
 
-        let error = publish_downloads(&source_dir, &website_dir, "0.7.0")
+        let error = publish_downloads(&source_dir, &website_dir, "0.7.0", "", "")
             .expect_err("release downgrade must fail")
             .to_string();
 
@@ -753,6 +804,19 @@ mod tests {
             "0.8.0\n"
         );
         assert!(!website_dir.join("0.7.0").exists());
+    }
+
+    #[test]
+    fn mismatched_keys_leave_downloads_untouched() {
+        let temporary = TempDirectory::new();
+        let source = temporary.path().join("source");
+        let website = temporary.path().join("downloads");
+        create_complete_release(&source);
+        let (private, _) = signing::generate_keypair().unwrap();
+        let (_, public) = signing::generate_keypair().unwrap();
+        assert!(publish_downloads(&source, &website, "1.0.0", &private, &public).is_err());
+        assert!(!website.join("1.0.0").exists());
+        assert!(!website.join("latest").exists());
     }
 
     #[test]
