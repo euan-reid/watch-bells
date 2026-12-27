@@ -224,13 +224,13 @@ before the binaries are ready.
 
 2. Fetch `main` and check that its tip is the intended release commit. Tag
    that commit with the package version, without a `v` prefix. For example,
-   to release 0.7.2, run the following commands.
+   to release 0.7.3, run the following commands.
 
    ```bash
    git fetch origin main
    git log -1 --oneline origin/main
-   git tag -a 0.7.2 -m "Release 0.7.2" origin/main
-   git push origin refs/tags/0.7.2
+   git tag -a 0.7.3 -m "Release 0.7.3" origin/main
+   git push origin refs/tags/0.7.3
    ```
 
 3. Follow the [Release run](https://github.com/euan-reid/watch-bells/actions/workflows/release.yml).
@@ -253,6 +253,9 @@ with Bash, jq, and `sha256sum`.
 
 ## Release History
 
+- 0.7.3
+  - Prevent missed bells and unnecessary warnings when the scheduler
+    wakes a few milliseconds early
 - 0.7.2
   - Fix the Linux startup crash in the 0.7.0 downloads by shipping the
     D-Bus tray introduced in 0.7.1
